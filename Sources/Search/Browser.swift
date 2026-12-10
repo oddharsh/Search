@@ -3138,7 +3138,7 @@ final class Browser: NSObject, ObservableObject {
         // Space of its own: all this window has of it is WebKit's
         // placeholder, so the video comes front (FullScreenReturn.swift).
         if card == nil, FullScreenReturn.front(tab) { return }
-        if card == nil, clickRenamesTab, renamesInPlace(tab) {
+        if card == nil, clickRenamesTab, !tab.isBlank, renamesInPlace(tab) {
             beginTabRename(tab)
             return
         }

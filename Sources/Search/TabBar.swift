@@ -1241,6 +1241,7 @@ private struct TabPill: View, Equatable {
                          contrast: prefs.highContrastText)
                         .modifier(SleepMoon(visible: tab.showsSleepMoon))
                         .overlay(alignment: .bottomTrailing) { AgentMark(tab: tab) }
+                        .modifier(AddressClick(armed: live && !pinned && browser.clickRenamesTab) { browser.beginTabEdit(tab, card: true) })
                 }
             }
             .frame(width: 16, height: 16)
@@ -2602,6 +2603,23 @@ enum TabClick {
 
     /// For tests: no click remembered.
     static func forget() { last = nil; down = nil }
+}
+
+/// The site's mark in the tab you are on: a click on it edits the address in
+/// the tab, with the site card under it, while a click anywhere else on the
+/// tab renames it (Browser.clickRenamesTab). On any other tab the mask hands
+/// the click on to the tab's own gesture, which picks it. The mask rather
+/// than an if, so the mark keeps its identity and doesn't fade when the tab
+/// comes forward.
+struct AddressClick: ViewModifier {
+    let armed: Bool
+    let act: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .contentShape(Rectangle())
+            .gesture(TapGesture().onEnded(act), including: armed ? .all : .subviews)
+    }
 }
 
 /// One gesture or the other, never the two together.
