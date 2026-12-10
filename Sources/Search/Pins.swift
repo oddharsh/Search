@@ -5,6 +5,9 @@ import Foundation
 // its own tab for each pin — its own page, wherever you took it — and only
 // what makes the pin a pin is shared: its letter, its name, the page it was
 // pinned at, its place among the pins. Per space, as the pins always were.
+// With Same tabs in every window › Move the page to the window you're
+// using, a pin's page is one for every window on its space instead, and
+// goes to the window it's picked in (Twins.peers, Twins.takeLivePage).
 //
 // pins.json holds them. The oldest window's session file keeps its pins as
 // it always did, so 1.0.3 finds them there; the first launch of 1.0.4 takes
@@ -29,6 +32,28 @@ struct PinDef: Codable, Equatable {
     /// nil at the top of them. Written only when it is in one, so the file
     /// is unchanged for anyone with no folders.
     var folder: UUID? = nil
+    /// The Split View it was pinned in, with the other pins that share it
+    /// (see Browser.pin). Written only for those, so the file is
+    /// unchanged for anyone who never pins one.
+    var pair: UUID? = nil
+    /// The title is the pin's own (Tab.pinTitle): kept wherever the pin
+    /// goes, never the title of the last page it showed, as every pin's
+    /// was until idea 937. Nil for a pin written before, whose title is
+    /// taken once more from its pinned page, then kept.
+    var titled: Bool? = nil
+    /// The pinned Split View's layout, its pages stacked as well as side by
+    /// side (TabSplit.lanes), on its first pin only and only for those: a
+    /// row of pages is drawn from the pins alone, as it always was.
+    var shape: PairShape? = nil
+}
+
+/// A pinned split's layout (see TabSplit): the way its lanes go, how many
+/// pages each holds, and their shares.
+struct PairShape: Codable, Equatable {
+    var axis: TabSplit.Axis
+    var lanes: [Int]
+    var sizes: [Double]
+    var across: [Double]
 }
 
 @MainActor
@@ -65,6 +90,17 @@ enum Pins {
         guard !loaded else { return }
         loaded = true
         if let data = try? Data(contentsOf: file), let saved = decode(data) {
+            bySpace = saved.bySpace
+            sharedBy = sharedLists(data)
+            return
+        }
+        // A pins.json that is there but doesn't read, or one gone while
+        // copies of it are kept (idea 1458): rebuilt from the session files,
+        // it lost every folder, pair and shared pin, and was written over
+        // the one that didn't read. Set aside, and the newest copy that
+        // reads brought back instead.
+        if FileManager.default.fileExists(atPath: file.path) || !Backups.copies(of: file.lastPathComponent).isEmpty,
+           let data = Store.recover(file, reads: { decode($0) != nil }), let saved = decode(data) {
             bySpace = saved.bySpace
             sharedBy = sharedLists(data)
             return

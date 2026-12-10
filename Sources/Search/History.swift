@@ -13,6 +13,8 @@ struct Suggestion: Identifiable, Equatable {
     let kind: Kind
     /// Set when this is a page you already have open somewhere.
     var tab: UUID?
+    /// Set when that open page is a pin, for the row to say so.
+    var pinned = false
 
     enum Kind: Equatable {
         /// A page that is open right now.
@@ -31,10 +33,24 @@ struct Suggestion: Identifiable, Equatable {
         /// Words you searched a site in the field for before, read from
         /// this window's history (SiteSearch.pastSearches).
         case searched
+        /// A page open on another device, through Sync with iCloud
+        /// (ICloudSync.offers).
+        case elsewhere
         /// Not a place either: something the app itself does.
         case command(AddressCommand)
 
         var isCommand: Bool { if case .command = self { return true }; return false }
+        /// A page to go to, rather than words to search for or a command.
+        var isPlace: Bool {
+            switch self {
+            case .open, .visited, .bookmark, .known, .searched, .elsewhere: return true
+            case .search, .suggested, .command: return false
+            }
+        }
+    }
+
+    func canBePickedWhileTyping(_ typed: String, ending: String?) -> Bool {
+        ending == nil && kind.isPlace && Address.url(from: typed) == nil
     }
 
     /// A command's row can read the same as the search for the same word
@@ -46,6 +62,7 @@ struct Suggestion: Identifiable, Equatable {
         if case .searched = kind { return "searched " + History.identity(for: url) }
         if case .visited = kind { return History.identity(for: url) }
         if case .bookmark = kind { return History.identity(for: url) }
+        if case .elsewhere = kind { return "elsewhere " + History.identity(for: url) }
         return key
     }
 
@@ -317,8 +334,8 @@ final class History: ObservableObject {
 
     // MARK: - writing
 
-    func record(_ url: URL, title: String) {
-        if loading != nil { duringLoad.append { $0.record(url, title: title) } }
+    func record(_ url: URL, title: String, at now: Date = Date()) {
+        if loading != nil { duringLoad.append { $0.record(url, title: title, at: now) } }
         guard History.isWeb(url), let url = History.kept(url) else { return }
         let key = History.identity(for: url)
         guard !key.isEmpty else { return }
@@ -331,17 +348,17 @@ final class History: ObservableObject {
         if !text.homepage, let homeURL = History.homepage(of: url) {
             let root = History.identity(for: homeURL)
             var home = visits[root] ?? Visit(
-                url: homeURL.absoluteString, key: root, title: "", count: 0, last: Date()
+                url: homeURL.absoluteString, key: root, title: "", count: 0, last: now
             )
             home.count = min(History.mostVisits, home.count + 1)
-            home.last = Date()
+            home.last = now
             visits[root] = home
             remember(home, url: homeURL)
         }
 
         if var seen = visits[key] {
             seen.count = min(History.mostVisits, seen.count + 1)
-            seen.last = Date()
+            seen.last = now
             seen.url = url.absoluteString
             if !title.isEmpty { seen.title = title }
             visits[key] = seen
@@ -351,7 +368,7 @@ final class History: ObservableObject {
                 key: key,
                 title: title,
                 count: 1,
-                last: Date()
+                last: now
             )
         }
         if let seen = visits[key] { remember(seen, url: url) }
@@ -415,6 +432,26 @@ final class History: ObservableObject {
     /// After a batch of `take`s.
     func settle() { save() }
 
+    /// `run` once this history is read from its file: now, if it is.
+    private func whenLoaded(_ run: @escaping (History) -> Void) {
+        if loading != nil { duringLoad.append(run) } else { run(self) }
+    }
+
+    /// Every visit `other` keeps, taken in as an import takes them, once
+    /// both are read (see Spaces.seedHistories).
+    func takeAll(from other: History) {
+        other.whenLoaded { source in
+            let visits = Array(source.visits.values)
+            self.whenLoaded { history in
+                for visit in visits {
+                    guard let url = URL(string: visit.url) else { continue }
+                    history.take(url, title: visit.title, count: visit.count, last: visit.last)
+                }
+                history.settle()
+            }
+        }
+    }
+
     /// A page's title usually lands a beat after the page does.
     func retitle(_ url: URL, _ title: String) {
         if loading != nil { duringLoad.append { $0.retitle(url, title) } }
@@ -441,12 +478,80 @@ final class History: ObservableObject {
         if first { save() } else { owed = true }
     }
 
+    /// How far back Clear History reaches: Safari's choices (#1835), then Brave's, and a custom start.
+    enum Span: String, CaseIterable, Identifiable {
+        case lastHour
+        case today
+        case todayAndYesterday
+        case lastDay
+        case lastWeek
+        case lastMonth
+        case all
+        case custom
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .lastHour: return "The last hour"
+            case .today: return "Today"
+            case .todayAndYesterday: return "Today and yesterday"
+            case .lastDay: return "Last 24 hours"
+            case .lastWeek: return "Last 7 days"
+            case .lastMonth: return "Last 30 days"
+            case .all: return "All history"
+            case .custom: return "Custom…"
+            }
+        }
+
+        /// The earliest moment cleared, or nil for all history or an unset custom date.
+        func cutoff(now: Date = Date(), calendar: Calendar = .current, custom: Date? = nil) -> Date? {
+            switch self {
+            case .lastHour:
+                return now.addingTimeInterval(-3600)
+            case .today:
+                return calendar.startOfDay(for: now)
+            case .todayAndYesterday:
+                let startOfToday = calendar.startOfDay(for: now)
+                return calendar.date(byAdding: .day, value: -1, to: startOfToday) ?? startOfToday.addingTimeInterval(-86_400)
+            case .lastDay:
+                return now.addingTimeInterval(-86_400)
+            case .lastWeek:
+                return calendar.date(byAdding: .day, value: -7, to: now) ?? now.addingTimeInterval(-7 * 86_400)
+            case .lastMonth:
+                return calendar.date(byAdding: .day, value: -30, to: now) ?? now.addingTimeInterval(-30 * 86_400)
+            case .all:
+                return nil
+            case .custom:
+                return custom
+            }
+        }
+    }
+
     func forget() {
         if loading != nil { duringLoad.append { $0.forget() } }
         visits = [:]
         pageText = [:]
         weights = [:]
         visitedHosts = []
+        save()
+    }
+
+    /// Forgets every visit recorded at or after `cutoff` (or all visits when
+    /// `cutoff` is nil), along with those pages' cached icons (#1835).
+    func forget(since cutoff: Date?) {
+        guard let cutoff else {
+            forget()
+            return
+        }
+        if loading != nil { duringLoad.append { $0.forget(since: cutoff) } }
+        let doomed = visits.values.filter { $0.last >= cutoff }
+        guard !doomed.isEmpty else { return }
+        for visit in doomed {
+            if let url = URL(string: visit.url) { Favicons.shared.forget(url) }
+            visits[visit.key] = nil
+            forgetText(for: visit.key)
+        }
         save()
     }
 
@@ -666,6 +771,27 @@ final class History: ObservableObject {
         return nil
     }
 
+    /// Where Return goes once the grey ending has finished the field: the
+    /// row it was finished from, at that row's own address, as a click on
+    /// the row goes. "youtube" finished as youtube.com from a visit to
+    /// www.youtube.com went to https://youtube.com and was sent on by the
+    /// site, and YouTube then drew its page as if signed out while a click
+    /// on the same row came in signed in. Nil when no row reads exactly as
+    /// the field does, and the words are taken as an address as before.
+    static func finishedPlace(_ completed: String, among options: [Suggestion]) -> URL? {
+        let text = completed.trimmingCharacters(in: .whitespaces)
+        guard !text.isEmpty else { return nil }
+        let places = options.filter { $0.kind != .open && $0.kind != .elsewhere && !$0.kind.isCommand && $0.tab == nil }
+        // The order the ending was looked for in: history, then bookmarks.
+        for option in places.filter({ $0.kind != .bookmark }) + places.filter({ $0.kind == .bookmark }) {
+            for (key, target) in endings(of: option) where key.caseInsensitiveCompare(text) == .orderedSame {
+                guard let typed = Address.url(from: key), identity(for: typed) == target else { continue }
+                return option.url
+            }
+        }
+        return nil
+    }
+
     /// What a row can be finished as, and the page that has to come of it.
     /// Its address as shown; and for a www site, the name without the www,
     /// as the field always finished it: "app" still becomes apple.com, and
@@ -680,12 +806,6 @@ final class History: ObservableObject {
             if let bare = parts.url { found.append((String(option.key.dropFirst(4)), identity(for: bare))) }
         }
         return found
-    }
-
-    /// Often, and lately. A month-old visit counts for about a third of a
-    /// fresh one, which is roughly how long a habit takes to stop being one.
-    private func frecency(_ visit: Visit, now: Date) -> Double {
-        History.score(visit, now: now)
     }
 
     nonisolated private static func score(_ visit: Visit, now: Date) -> Double {
@@ -829,6 +949,13 @@ final class History: ObservableObject {
     func flush() {
         if let loading { loaded(loading) }
         write(now: true)
+    }
+
+    /// Whatever the file holds, read in now if it is still being read: for
+    /// an export, which must not save a space's history half-loaded (or
+    /// empty, the first time it is asked for).
+    func settleLoad() {
+        if let loading { loaded(loading) }
     }
 
     private func write(now: Bool) {

@@ -8,6 +8,12 @@ import AppKit
 // been built, so they wait here until the browser says it is ready for them.
 
 final class Links: NSObject, NSApplicationDelegate {
+    /// A keeper's socket left from an earlier Search (AppleKeeper.swift).
+    private static var leftoverKeeper: Bool {
+        guard #available(macOS 15.4, *) else { return false }
+        return FileManager.default.fileExists(atPath: AppleKeeper.socket.path)
+    }
+
     /// Where an address goes once there is somewhere for it to go.
     private static var deliver: ((URL) -> Void)?
     /// Addresses that arrived first.
@@ -16,9 +22,14 @@ final class Links: NSObject, NSApplicationDelegate {
     @MainActor static var window: NSWindow? { Browsers.front?.window ?? Browsers.primary?.window }
     /// Whether the window has been asked for on a link's behalf (summon).
     private static var summoned = false
-    /// Whether the app has finished launching: a small window's link that
-    /// comes before then is what launched it (see little).
-    private static var launched = false
+    /// Whether the app has finished launching: a link that comes before
+    /// then is what launched it (see keepWindowsAway).
+    private(set) static var launched = false
+    /// When the app was last shown after ⌘H, and last brought in front
+    /// (see watchShowing).
+    private static var shownAt: Date?
+    private static var activatedAt: Date?
+    private static var watching: [Any] = []
     /// A first quit waits for an import worker to remove its temporary files.
     /// AppKit calls us again when that cleanup has finished.
     private var terminationPending = false
@@ -27,14 +38,26 @@ final class Links: NSObject, NSApplicationDelegate {
 
     /// Only the user's Quit command asks; updater and system termination
     /// still go straight through the existing cleanup below.
-    @MainActor static func shouldQuit() -> Bool {
+    ///
+    /// Asks whenever Settings › General › Ask before quitting is on, or while
+    /// any download is still running so ⌘Q doesn't silently stop it (#1528,
+    /// idea 1154).
+    @MainActor static func shouldQuit(activeDownloads: Int? = nil) -> Bool {
         guard !askingToQuit else { return false }
-        guard Store.settings.bool(forKey: Preferences.confirmQuitKey) else { return true }
+        let activeDownloads = activeDownloads ?? Shared.fetches.activeCount
+        let confirms = Store.settings.bool(forKey: Preferences.confirmQuitKey)
+        guard confirms || activeDownloads > 0 else { return true }
         askingToQuit = true
         defer { askingToQuit = false }
         let alert = NSAlert()
         alert.messageText = "Quit Search?"
-        alert.informativeText = "Your windows and tabs will close."
+        if activeDownloads == 1 {
+            alert.informativeText = "A download is still in progress. Quitting now will stop it."
+        } else if activeDownloads > 1 {
+            alert.informativeText = "\(activeDownloads) downloads are still in progress. Quitting now will stop them."
+        } else {
+            alert.informativeText = "Your windows and tabs will close."
+        }
         alert.addButton(withTitle: "Quit").keyEquivalent = ""
         let cancel = alert.addButton(withTitle: "Cancel")
         alert.window.defaultButtonCell = cancel.cell as? NSButtonCell
@@ -51,9 +74,26 @@ final class Links: NSObject, NSApplicationDelegate {
     /// Quitting closes every window on the way out; that isn't a window
     /// closed for good, whose tabs would go (see Browsers.closing).
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard MainActor.assumeIsolated({ Tab.reviewMarkdownChanges(in: Browsers.all.flatMap(\.tabsWithMarkdownDrafts)) }) else {
+            MainActor.assumeIsolated { Updater.shared.cancelRelaunch() }
+            return .terminateCancel
+        }
         let waiting = MainActor.assumeIsolated { Browser.cancelAllFileImports() }
         guard waiting else {
             terminationPending = false
+            // Session cookies a page's fetch set since the last look, which
+            // WebKit announced to nobody: read once more, three seconds at most,
+            // and the quit asked for again (a few ms measured). Not
+            // .terminateLater, whose wait runs no MainActor work nor
+            // WebKit's reply, so the read never ended. A logout, restart or
+            // shutdown isn't held up: cancelled, it would be cancelled too;
+            // the stores are read every few seconds while in use anyway.
+            if !Links.systemQuit {
+                let saving = MainActor.assumeIsolated {
+                    SessionCookies.saveBeforeQuit { sender.terminate(nil) }
+                }
+                if saving { return .terminateCancel }
+            }
             // Only once the quit goes ahead: while it waits on an import,
             // a window closed is closed for good.
             MainActor.assumeIsolated { Browsers.quitting = true }
@@ -77,12 +117,24 @@ final class Links: NSObject, NSApplicationDelegate {
         return .terminateCancel
     }
 
+    /// A quit sent by macOS for a logout, restart or shutdown: its Apple
+    /// Event says why ('why?'), one from a menu, ⌘Q or a script doesn't.
+    static var systemQuit: Bool {
+        guard let event = NSAppleEventManager.shared().currentAppleEvent,
+              event.eventClass == AEEventClass(kCoreEventClass), event.eventID == AEEventID(kAEQuitApplication) else { return false }
+        return event.paramDescriptor(forKeyword: AEKeyword(0x7768_793F)) != nil  // 'why?'
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         // Every window, and windows.json (see Windows.swift).
         Browsers.flush()
         // And the bookmarks or downloads list saved a moment ago, still on
         // their way to the disk.
         Disk.drain()
+        // No app an extension started stays running once Search has gone,
+        // as with Chrome (idea 1549).
+        if #available(macOS 15.4, *) { ExtensionNative.stopAll() }
+        MainActor.assumeIsolated { Updater.shared.relaunchAfterQuit() }
     }
 
     /// The nearest thing to a crash reporter a browser with no server can
@@ -115,12 +167,16 @@ final class Links: NSObject, NSApplicationDelegate {
         // is first asked for, and until then Search's own requests would go
         // out directly: making a store happens to ask for it early on
         // macOS 15.4, but on 14 the first update check can beat it.
-        MainActor.assumeIsolated { _ = BrowserProxy.shared }
+        MainActor.assumeIsolated { PerfLog.install(); _ = BrowserProxy.shared }
         Links.watchForTrouble()
         NSAppleEventManager.shared().setEventHandler(
             self, andSelector: #selector(handle(getURL:reply:)),
             forEventClass: AEEventClass(kInternetEventClass), andEventID: AEEventID(kAEGetURL)
         )
+        Links.watchShowing()
+        // Which app was in front before Search, for a small window to leave
+        // the browser's windows behind it (StayBehind).
+        MainActor.assumeIsolated { StayBehind.start() }
         // A test run takes no links from outside (see handle), so it is
         // handed one this way to launch with, taken where the Apple Event
         // would be (Tests/little_window.py).
@@ -138,16 +194,18 @@ final class Links: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // SwiftUI opens its window at launch, a link's launch included, and
         // asks nobody first (applicationShouldOpenUntitledFile isn't
-        // consulted). A launch made for a small window came to read it alone
+        // consulted). A launch made for a small window came to read it alone,
+        // and one made for the panel that asks which space, to choose one
         // (see little), so the browser's windows are put away as they come:
         // here, before the first is drawn, once more a turn later, and as
         // each is dressed. Open, with their tabs, and written down as they
         // were, until one is wanted (see Browsers.keepAway).
-        MainActor.assumeIsolated { Browsers.putAway() }
+        MainActor.assumeIsolated { PerfLog.mark("didFinishLaunching"); Browsers.putAway() }
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
                 Browsers.putAway()
                 Links.launched = true
+                LinkChooserPanel.shared.launched()
             }
         }
         // What an import left in the temporary folder when Search stopped
@@ -156,17 +214,40 @@ final class Links: NSObject, NSApplicationDelegate {
         DispatchQueue.global(qos: .utility).async { ImportFile.sweepScratch() }
         Trim.start()
         MainActor.assumeIsolated {
+            Store.networkOnFirstInput()
             Shared.prefs.followFile()
             // The address field from any app, once asked for (Launcher.swift).
             Launcher.shared.start()
             // Live folders fetched, and kept fresh (LiveFolders.swift).
             LiveFolders.start()
+            // Back to a page's full screen after ⌘Tab (FullScreenReturn.swift).
+            FullScreenReturn.start()
+            // The Mac's screenshots in Downloads, once asked for (Screenshots.swift).
+            if Shared.prefs.screenshotsInDownloads { Screenshots.shared.watch(true) }
+            // The pairing with Apple Passwords the last Search kept, picked
+            // up with no code while its helper still runs (AppleKeeper.swift),
+            // or let go if Apple Passwords has been turned off since: a kept
+            // pairing has no time limit, so none is left behind.
+            // A leftover keeper's socket is checked too, both switches off.
+            if Shared.prefs.applePasswords || Shared.prefs.appleStaysConnected
+                || Self.leftoverKeeper {
+                Task { await ApplePasswords.shared.resume() }
+            }
         }
         let plain = notification.userInfo?[NSApplication.launchIsDefaultUserInfoKey] as? Bool ?? true
-        guard !plain else { return }
-        DispatchQueue.main.async {
-            guard !NSApp.windows.contains(where: { $0.contentView != nil && !($0 is NSPanel) }) else { return }
-            Links.summon()
+        if !plain {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { Links.recoverLaunchWindow(plain: false, allowFollowUp: false) }
+            }
+        }
+        // After quitting from native Full Screen, macOS state restoration can
+        // finish launching with no visible browser window until the Dock icon
+        // is clicked (#2003). Check once AppKit's restoration pass has settled
+        // and summon or front the browser window if none became visible.
+        if !Store.testing {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                MainActor.assumeIsolated { Links.recoverLaunchWindow(plain: plain, allowFollowUp: true) }
+            }
         }
     }
 
@@ -177,7 +258,56 @@ final class Links: NSObject, NSApplicationDelegate {
         guard let text = event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject))?.stringValue,
               let url = URL(string: text), Links.takes(url)
         else { return }
-        Links.take(url)
+        // A page is coming: WebKit's network process starts before its tab
+        // is made (Store.network).
+        MainActor.assumeIsolated { Store.network() }
+        let sender = Self.sender(of: event)
+        Links.take(url, sender: sender?.localizedName, pid: sender?.processIdentifier)
+    }
+
+    /// The app a link was clicked in, for the panel that asks which space it
+    /// opens in: its name, and where Esc goes back to. Nil when the event
+    /// doesn't say.
+    private static func sender(of event: NSAppleEventDescriptor) -> NSRunningApplication? {
+        guard let pid = event.attributeDescriptor(forKeyword: AEKeyword(keySenderPIDAttr))?.int32Value, pid > 0
+        else { return nil }
+        return NSRunningApplication(processIdentifier: pid)
+    }
+
+    /// macOS shows a hidden app (⌘H), and brings it in front, about 40 ms
+    /// before it hands it a link: by the time the link comes the app is
+    /// neither hidden nor behind, so when it last was is kept here.
+    private static func watchShowing() {
+        let center = NotificationCenter.default
+        watching = [
+            center.addObserver(forName: NSApplication.didUnhideNotification, object: nil, queue: .main) { _ in
+                shownAt = Date()
+            },
+            center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+                activatedAt = Date()
+            },
+        ]
+    }
+
+    /// Whether a link came while the app was hidden, or behind another app:
+    /// it is so now, or stopped being so less than a second ago.
+    static func cameWhile(_ now: Bool, endedAgo seconds: TimeInterval?) -> Bool {
+        now || (seconds ?? .infinity) < 1
+    }
+
+    /// A link that came while the app was hidden (⌘H).
+    @MainActor static var cameWhileHidden: Bool {
+        cameWhile(NSApp.isHidden, endedAgo: since(shownAt))
+    }
+
+    /// A link that brought the app in front: one that launched it, or came
+    /// while another app was in front.
+    @MainActor static var broughtForward: Bool {
+        !launched || cameWhile(!NSApp.isActive, endedAgo: since(activatedAt))
+    }
+
+    private static func since(_ date: Date?) -> TimeInterval? {
+        date.map { Date().timeIntervalSince($0) }
     }
 
     /// Files and anything else the system opens with the app: an address, or
@@ -191,6 +321,16 @@ final class Links: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// A page handed off from your iPhone or another Mac, Search being the
+    /// default browser: opened as a link from another app is, and only an
+    /// http or https address (see Handoff.incoming). A test run takes none.
+    func application(_ application: NSApplication, continue userActivity: NSUserActivity,
+                     restorationHandler: @escaping ([any NSUserActivityRestoring]) -> Void) -> Bool {
+        guard !Store.testing, let url = Handoff.incoming(userActivity) else { return false }
+        Links.take(url)
+        return true
+    }
+
     /// The Dock icon clicked with the window closed: bring the window back
     /// rather than doing nothing, which is what a hidden-title-bar SwiftUI
     /// window does by default.
@@ -199,9 +339,7 @@ final class Links: NSObject, NSApplicationDelegate {
         // (`open -n` of a second probe) can reach it as a reopen, and nothing
         // is brought back, made or brought forward for it.
         guard !Store.testing else { return false }
-        // The small window on screen counts as a window to macOS; the
-        // browser's, kept away behind it, are what the Dock icon is for.
-        if !flag || Browsers.keptAway { Browsers.ensureWindow() }
+        if Browsers.reopening(anyShown: flag) { Browsers.reopen(anyShown: flag) }
         return true
     }
 
@@ -210,17 +348,28 @@ final class Links: NSObject, NSApplicationDelegate {
     /// tabs. Its session is written as it closes (see Browsers.closing).
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
-    /// New Window in the Dock icon's menu, as every browser has it.
+    /// New Window and New Private Tab in the Dock icon's menu, as every
+    /// browser has them (idea 1490).
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
         let menu = NSMenu()
-        let item = NSMenuItem(title: "New Window", action: #selector(newWindow), keyEquivalent: "")
-        item.target = self
-        menu.addItem(item)
+        for (title, action) in [("New Window", #selector(newWindow)), ("New Private Tab", #selector(newPrivateTab))] {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            menu.addItem(item)
+        }
         return menu
     }
 
     @objc private func newWindow() {
         MainActor.assumeIsolated { Browsers.newWindow() }
+    }
+
+    /// As ⇧⌘N: into the window in front, the closed one brought back first.
+    @objc private func newPrivateTab() {
+        MainActor.assumeIsolated {
+            Browsers.frontBrowser.newShyTab()
+            NSApp.activate(ignoringOtherApps: true)
+        }
     }
 
     /// The browser, once it has a window. Anything that came earlier is
@@ -273,13 +422,38 @@ final class Links: NSObject, NSApplicationDelegate {
     static func land(_ url: URL) -> Browser {
         let front = Browsers.ensureWindow()
         let browser = front.routed(url) ?? front
+        arrive(url, in: browser)
+        return browser
+    }
+
+    /// A link in the space chosen for it (see LinkChooser), with that
+    /// space's sign-ins from its first request: in a small window, or a tab
+    /// of a window showing that space. False when the space is gone or no
+    /// window can show it: it opens nowhere else.
+    @MainActor
+    static func open(_ url: URL, in space: UUID, little: Bool) -> Bool {
+        if little {
+            guard let profile = Spaces.known[space]?.profileID else { return false }
+            let front = Browsers.frontBrowser
+            let browser = front.profileID == profile ? front : Browsers.outOfSight(profile: profile)
+            LittleWindow.show(url, for: browser, space: space)
+            return true
+        }
+        guard let browser = Browsers.window(showing: space) else { return false }
+        arrive(url, in: browser)
+        comeForward()
+        return true
+    }
+
+    /// In a tab of `browser`, with its window in front.
+    @MainActor
+    private static func arrive(_ url: URL, in browser: Browser) {
         browser.arrive(url)
         // Put away in the Dock, it stayed there: bringing a window to the
         // front doesn't take it out (#95).
         if let window = browser.window, window.isMiniaturized { window.deminiaturize(nil) }
         // A hidden probe's window stays out of sight.
         if !(Store.testing && NSApp.isHidden) { browser.window?.makeKeyAndOrderFront(nil) }
-        return browser
     }
 
     /// Runs once a window is actually showing, and one turn of the run loop
@@ -307,32 +481,53 @@ final class Links: NSObject, NSApplicationDelegate {
     /// `lookedAt`: a test world opened to be looked at (./fresh.sh, with no
     /// script driving it) comes forward too — the launcher's Return there is
     /// how the launcher is tried by hand. Never one the bench drives.
+    ///
+    /// `alone`: only the window in front comes, a small window (idea
+    /// 1675). The app's activation brought every one of its windows
+    /// forward: a browser window behind the app the link was clicked in,
+    /// WhatsApp, came over it with the small window, and WhatsApp seemed
+    /// gone, closed with it too; a browser window in full screen took the
+    /// Mac to its desktop. Activated as NSRunningApplication activates,
+    /// only the key and main windows come (`aloneActivation`).
     @MainActor
-    static func comeForward(lookedAt: Bool = false) {
+    static func comeForward(lookedAt: Bool = false, alone: Bool = false) {
         // Never a test run's: a probe started hidden stays off every screen.
         guard !Store.testing || (lookedAt && !Launcher.benchDriven) else { return }
         guard #available(macOS 14, *) else {
-            NSApp.activate(ignoringOtherApps: true)
+            if alone {
+                NSRunningApplication.current.activate(options: aloneActivation.union(.activateIgnoringOtherApps))
+            } else {
+                NSApp.activate(ignoringOtherApps: true)
+            }
             return
         }
-        NSApp.activate()
+        if alone { NSRunningApplication.current.activate(options: aloneActivation) } else { NSApp.activate() }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
             guard !NSApp.isActive else { return }
             NSApp.activate(ignoringOtherApps: true)
         }
     }
 
-    /// A link as another app hands one over, for the bench.
-    static func arrived(_ url: URL) { take(url) }
+    /// How a small window brings the app in front: its own window, never
+    /// all of them (see comeForward).
+    nonisolated static let aloneActivation: NSApplication.ActivationOptions = []
 
-    /// What another app may hand over: a web address, or an email link once
-    /// Search is the Mac's email app (build.sh declares mailto).
+    /// A link as another app hands one over, for the bench.
+    static func arrived(_ url: URL, sender: String? = nil) { take(url, sender: sender) }
+
+    /// What another app may hand over: a web address, an email link once
+    /// Search is the Mac's email app (build.sh declares mailto), or a page on
+    /// this Mac as an address. Python's webbrowser, and the apps built on it
+    /// that open their local page through a file that sends you on to
+    /// localhost (Jupyter's way), hands a file:// address to the default
+    /// browser with "open location", not as a file to open: dropped here,
+    /// nothing opened (#775), where Safari and Firefox open it.
     private static func takes(_ url: URL) -> Bool {
         let scheme = url.scheme?.lowercased() ?? ""
-        return scheme.hasPrefix("http") || scheme == "mailto"
+        return scheme.hasPrefix("http") || scheme == "mailto" || url.isFileURL
     }
 
-    private static func take(_ url: URL) {
+    private static func take(_ url: URL, sender: String? = nil, pid: pid_t? = nil) {
         // An email link: the webmail's compose page, which then goes where
         // any link from another app goes — a tab, or a small window for
         // whoever chose that. With no webmail chosen, the next app that
@@ -341,14 +536,14 @@ final class Links: NSObject, NSApplicationDelegate {
             MainActor.assumeIsolated {
                 if let compose = Mail.compose(for: url) {
                     if Store.testing { Mail.seen.append("app: " + compose.absoluteString) }
-                    take(compose)
+                    take(compose, sender: sender, pid: pid)
                 } else {
                     Mail.handToSystem(url)
                 }
             }
             return
         }
-        if MainActor.assumeIsolated({ little(url) }) { return }
+        if MainActor.assumeIsolated({ little(url, sender: sender, pid: pid) }) { return }
         if let deliver {
             deliver(url)
         } else {
@@ -363,14 +558,37 @@ final class Links: NSObject, NSApplicationDelegate {
     /// launch this link made. It went through `deliver`, which brings a
     /// window back first, so the browser came up behind the small window
     /// every time. Open in Search is what brings it now.
+    ///
+    /// Or, for whoever turned on asking which space (see
+    /// LinkChooserPanel.swift), nowhere yet: the panel asks first, and the
+    /// window stays where it is unless a tab is chosen there.
     @MainActor
-    private static func little(_ url: URL) -> Bool {
-        guard Shared.prefs.littleLinks else { return false }
+    private static func little(_ url: URL, sender: String?, pid: pid_t?) -> Bool {
+        let prefs = Shared.prefs
+        let markdown = LocalMarkdown.accepts(url, enabled: prefs.localMarkdown)
         // A site sent to a space opens there, with that space's sign-ins.
         if SpaceRoutes.space(for: url) != nil { return false }
-        if Shared.prefs.littleFindsTabs, goToOpen(url) { return true }
+        if prefs.linksFindTabs, goToOpen(url, includingSmallWindows: !markdown && prefs.littleLinks, markdown: markdown) { return true }
+        if markdown { return false }
+        if asksSpace(for: url) {
+            keepWindowsAway()
+            LinkChooserPanel.shared.ask(url, sender: sender, pid: pid)
+            return true
+        }
+        guard prefs.littleLinks else { return false }
         openLittle(url)
         return true
+    }
+
+    /// Which space a web address opens in, asked before anything loads, for
+    /// whoever turned that on: while there is more than one space, in all
+    /// the profiles, to choose from. With one, the link goes as it always did.
+    @MainActor
+    private static func asksSpace(for url: URL) -> Bool {
+        let prefs = Shared.prefs
+        // The count last: it reads every profile's spaces from disk.
+        return prefs.asksSpaceForLinks && prefs.usesSpaces && ["http", "https"].contains(url.scheme?.lowercased() ?? "")
+            && LinkChooserPanel.allRows.count > 1
     }
 
     /// A small window for `url`, and the browser's windows left where they
@@ -378,33 +596,43 @@ final class Links: NSObject, NSApplicationDelegate {
     /// any app with its small window asked for (Launcher.submit).
     @MainActor
     static func openLittle(_ url: URL, for asked: Browser? = nil) {
-        // Hidden (⌘H), the app comes forward for the small window and shows
-        // every window it had: the browser's came up beside it, as if the
-        // link had opened twice. They are kept away, as a launch's are.
-        if !launched || NSApp.isHidden {
-            Browsers.keepAway()
-            Browsers.putAway()
-        }
+        keepWindowsAway()
+        // The browser's windows stay behind the app it came over (idea 1834).
+        if !Store.testing { StayBehind.smallWindowComing() }
         // The space and sign-ins of the window in front, on screen or not.
-        let browser = asked.flatMap { !$0.isPopup ? $0 : nil } ?? Browsers.front.flatMap { !$0.isPopup ? $0 : nil }
-            ?? Browsers.primary ?? SceneSlot.shared.browser
+        let browser = asked.flatMap { !$0.isPopup ? $0 : nil } ?? Browsers.frontBrowser
         LittleWindow.show(url, for: browser)
     }
 
-    /// The page already open, for whoever asked for that in Settings: a
-    /// small window that has it comes forward, or a tab that has it, in its
-    /// window, the window in front looked in first. Only each window's
-    /// space on screen, as the address field's open pages are. False when
-    /// none has it.
+    /// The browser's windows kept away for a link that launched the app, as
+    /// a launch's are, or one that came while it was hidden (⌘H): the app is
+    /// shown again with every window it had (see watchShowing), and the
+    /// browser's came up beside the small window or the panel, as if the
+    /// link had opened twice.
     @MainActor
-    private static func goToOpen(_ url: URL) -> Bool {
-        if let little = LittleWindow.all.last(where: { Browser.samePage(url, $0.tab.address) }) {
+    private static func keepWindowsAway() {
+        guard !launched || cameWhileHidden else { return }
+        Browsers.keepAway()
+        Browsers.putAway()
+    }
+
+    /// Reuse a small window only when external links are allowed there.
+    /// Then look for the page in each browser window's current space,
+    /// starting with the window in front. False when none has it.
+    @MainActor
+    private static func goToOpen(_ url: URL, includingSmallWindows: Bool, markdown: Bool) -> Bool {
+        if includingSmallWindows, let little = LittleWindow.all.last(where: { Browser.samePage(url, $0.tab.address) }) {
+            if !Store.testing { StayBehind.smallWindowComing() }
             little.front()
             return true
         }
         let windows = [Browsers.front].compactMap { $0 } + Browsers.all.reversed()
         for browser in windows where browser.isOpen && !browser.isPopup {
-            guard let tab = browser.tabs.first(where: { Browser.samePage(url, $0.address) }) else { continue }
+            guard let tab = browser.tabs.first(where: { tab in
+                // File URLs delivered by Finder and WebKit can escape the same path differently.
+                if markdown { return tab.showsMarkdown && tab.address?.standardizedFileURL.path == url.standardizedFileURL.path }
+                return !tab.showsMarkdown && Browser.samePage(url, tab.address)
+            }) else { continue }
             // Windows a small window's launch kept off screen come back
             // first, all of them, as Open in Search brings them.
             Browsers.bringBack()
@@ -429,13 +657,49 @@ final class Links: NSObject, NSApplicationDelegate {
         _ = NSApp.delegate?.applicationOpenUntitledFile?(NSApp)
     }
 
+    /// Ensures cold launch ends with a visible browser window when macOS state
+    /// restoration (such as after quitting from native Full Screen, #2003) or a
+    /// non-default launch left none.
+    @MainActor
+    private static func recoverLaunchWindow(plain: Bool, allowFollowUp: Bool) {
+        let windows = NSApp.windows
+        let action = Browsers.launchRecovery(
+            plain: plain,
+            keptAway: Browsers.keptAway,
+            hidden: NSApp.isHidden,
+            testing: Store.testing,
+            hasLittle: !LittleWindow.all.isEmpty,
+            hasBrowserWindow: !Browsers.browserWindows(in: windows).isEmpty,
+            hasShownBrowserWindow: Browsers.hasShownBrowserWindow(in: windows),
+            everShown: Browsers.everShown
+        )
+        switch action {
+        case .none:
+            return
+        case .summon:
+            if deliver == nil, window == nil {
+                summon()
+            } else if window == nil {
+                _ = NSApp.delegate?.applicationOpenUntitledFile?(NSApp)
+            }
+            if !NSApp.isHidden, !Store.testing { comeForward() }
+            if allowFollowUp {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    MainActor.assumeIsolated { recoverLaunchWindow(plain: plain, allowFollowUp: false) }
+                }
+            }
+        case .front:
+            _ = Browsers.frontLaunchWindow()
+        }
+    }
+
     /// ⌘⇧F, the Help menu, and the About page all come here: a draft, in
     /// Mail, that already knows what build this is. The person still reads
     /// it and presses send themselves — nothing here sends anything.
     static func writeFeedback() {
         var text = URLComponents()
         text.scheme = "mailto"
-        text.path = "hello@officecommun.com"
+        text.path = "hello@searchbrowser.app"
         text.queryItems = [
             URLQueryItem(name: "subject", value: "Search feedback — \(Updater.version) (\(Updater.build))"),
             URLQueryItem(name: "body", value: "\n\n—\nSearch \(Updater.version), build \(Updater.build), macOS \(ProcessInfo.processInfo.operatingSystemVersionString)"),

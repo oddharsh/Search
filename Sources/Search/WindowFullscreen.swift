@@ -37,7 +37,7 @@ final class WindowFullscreen: NSObject, WKScriptMessageHandler {
         // of the page's activation, so going in also needs a real click or
         // key press in the last second, as Search's own world saw it.
         // Refused, the page is told it is out. Coming back always goes.
-        if on, !tab.popupGesture.recent() {
+        if on, !tab.popupGesture.recent(within: 1) {
             tab.built?.evaluateJavaScript(Self.exit, in: nil, in: .page)
             return
         }

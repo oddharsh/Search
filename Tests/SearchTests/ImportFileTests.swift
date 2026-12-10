@@ -5,23 +5,9 @@ import AppKit
 @testable import Search
 
 final class ImportFileTests: XCTestCase {
-    private static var probeWorld: String?
-
     override class func setUp() {
         super.setUp()
-        let world = "import-tests-\(UUID().uuidString.lowercased())"
-        probeWorld = world
-        setenv("SEARCH_PROBE", world, 1)
-    }
-
-    override class func tearDown() {
-        Disk.drain()
-        if let probeWorld, Store.world == probeWorld {
-            try? FileManager.default.removeItem(at: Store.folder)
-            UserDefaults(suiteName: "com.officecommun.search.test.\(probeWorld)")?.removePersistentDomain(forName: "com.officecommun.search.test.\(probeWorld)")
-        }
-        unsetenv("SEARCH_PROBE")
-        super.tearDown()
+        TestWorld.enter()
     }
 
     func testBookmarksParserKeepsNetscapeFoldersAndDecodedTitles() {
@@ -389,10 +375,15 @@ final class ImportFileTests: XCTestCase {
         let oldArcFile = try? Data(contentsOf: Arc.file)
         try FileManager.default.createDirectory(at: oldArcFolder, withIntermediateDirectories: true)
         let previousProfiles = Set(Profiles.shared.list.map(\.id))
+        let previousHome = browser.homeSpaceID
         defer {
+            // Arc's spaces replace this window's untouched home (deleted as
+            // Delete does, the next space made the home): put back, or the
+            // profiles list, shared by every test, keeps the moved home.
+            Profiles.shared.rehome(browser.profileID, to: previousHome)
             for space in Spaces.read() where space.name == workName || space.name == personalName {
                 Pins.forget(space.id)
-                Session.erase(space: space.id)
+                Session.erase(space: space.id, .forGood)
             }
             // The profile Arc's second one became, and everything in it.
             for profile in Profiles.shared.list where !previousProfiles.contains(profile.id) {
@@ -446,6 +437,10 @@ final class ImportFileTests: XCTestCase {
         // second profile ("Profile 1") is a Search profile of its own, with
         // that space in it, signed in with the profile's own cookies.
         let work = try XCTUnwrap(browser.spaces.first { $0.name == workName })
+        // The window's home had nothing in it: Arc's spaces take its place
+        // rather than sit beside a "Personal" nobody uses.
+        XCTAssertFalse(browser.spaces.contains { $0.id == previousHome }, "an untouched home is replaced by Arc's spaces")
+        XCTAssertEqual(browser.homeSpaceID, work.id)
         XCTAssertNil(browser.spaces.first { $0.name == personalName }, "another profile's space never shows in this window")
         let personal = try XCTUnwrap(Spaces.read().first { $0.name == personalName })
         XCTAssertEqual(work.sharesSignIns, true)
@@ -455,12 +450,22 @@ final class ImportFileTests: XCTestCase {
         XCTAssertEqual(Profiles.shared.profile(personal.profileID).name, "Profile 1")
         XCTAssertEqual(Profiles.shared.profile(personal.profileID).home, personal.id)
         XCTAssertEqual(Pins.defs(work.id).map(\.home), ["https://favorite-work.example/"])
+        XCTAssertEqual(Pins.defs(work.id).map(\.name), ["Work inbox"])
+        XCTAssertEqual(Pins.defs(work.id).map(\.title), ["Work favourite"])
         XCTAssertEqual(Pins.defs(personal.id).map(\.home), ["https://favorite-personal.example/"])
+        XCTAssertEqual(Pins.defs(personal.id).map(\.name), [nil])
+        // The window is in that space now: its pin is open beside the tabs.
         let workSession = browser.readRow(work.id)
-        XCTAssertEqual(workSession.tabs.map(\.url), ["https://work-one.example/", "https://work-two.example/"])
+        let workTabs = workSession.tabs.filter { $0.pin == nil }
+        XCTAssertEqual(workTabs.map(\.url), ["https://work-one.example/", "https://work-two.example/"])
+        XCTAssertEqual(workTabs.map(\.name), ["Compiler notes", nil])
+        XCTAssertEqual(workTabs.map(\.title), ["One", "Two"])
         let research = try XCTUnwrap(workSession.groups?.first { $0.name == "Research" })
-        XCTAssertEqual(workSession.tabs.map(\.groupID), [research.id, research.id])
-        XCTAssertEqual(Session.read(space: personal.id).tabs.map(\.url), ["https://personal.example/"])
+        XCTAssertEqual(workTabs.map(\.groupID), [research.id, research.id])
+        let personalTabs = Session.read(space: personal.id).tabs
+        XCTAssertEqual(personalTabs.map(\.url), ["https://personal.example/"])
+        XCTAssertEqual(personalTabs.map(\.name), ["Personal reading"])
+        XCTAssertEqual(personalTabs.map(\.title), ["Personal page"])
         let record = try XCTUnwrap(ImportRecords.of(source.name))
         XCTAssertEqual(record.spaces, 2)
         XCTAssertEqual(record.pinned, 5)
@@ -546,19 +551,19 @@ private func writeChromiumBookmarks(_ entries: [[String: Any]], to profile: URL)
 }
 
 private func makeArcSidebarFixture(workName: String, personalName: String) throws -> Data {
-    func tab(_ id: String, _ title: String, _ url: String) -> [String: Any] {
-        ["id": id, "title": title, "data": ["tab": ["savedURL": url, "savedTitle": title]]]
+    func tab(_ id: String, _ title: String, _ url: String, name: String? = nil) -> [String: Any] {
+        ["id": id, "title": name ?? title, "data": ["tab": ["savedURL": url, "savedTitle": title]]]
     }
 
     let items: [[String: Any]] = [
         ["id": "work-pins", "childrenIds": ["work-folder"]],
         ["id": "work-folder", "title": "Research", "data": ["list": [String: Any]()], "childrenIds": ["work-one", "work-two"]],
-        tab("work-one", "One", "https://work-one.example/"),
+        tab("work-one", "One", "https://work-one.example/", name: "Compiler notes"),
         tab("work-two", "Two", "https://work-two.example/"),
         ["id": "personal-pins", "childrenIds": ["personal-tab"]],
-        tab("personal-tab", "Personal page", "https://personal.example/"),
+        tab("personal-tab", "Personal page", "https://personal.example/", name: "Personal reading"),
         ["id": "default-favorites", "childrenIds": ["favorite-work"]],
-        tab("favorite-work", "Work favourite", "https://favorite-work.example/"),
+        tab("favorite-work", "Work favourite", "https://favorite-work.example/", name: "Work inbox"),
         ["id": "profile-favorites", "childrenIds": ["favorite-personal"]],
         tab("favorite-personal", "Personal favourite", "https://favorite-personal.example/"),
     ]
