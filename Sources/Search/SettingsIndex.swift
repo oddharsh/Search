@@ -731,6 +731,10 @@ enum SettingsIndex {
               title: "Spaces", detail: "Separate sets of tabs, switched with ⌃1–⌃9 or a swipe",
               more: "Each space can be signed in where the others are or start afresh, changed later from its menu. Mission Control's own Control-1 to Control-9, if you turned them on, take those keys first.",
               keys: ["spaces"], words: ["workspaces", "profiles", "reorder", "order", "arrange"]),
+        .init(id: "switcher.spaces", group: "spaces", icon: "rectangle.stack",
+              title: "Every space in the tab switcher", detail: "A row for each space in ⌃Tab, its latest tabs under its name",
+              more: "⌃↑ and ⌃↓ move between the rows.",
+              keys: ["switcher.spaces"], words: ["ctrl tab", "switcher", "rows"], parent: "spaces"),
         .init(id: "spaces.extras", group: "spaces", icon: "rectangle.3.group",
               title: "More for spaces", detail: "⌘1–⌘9, a button per space, asking where links go, and the same tab across spaces",
               kind: .wide, advanced: true),
@@ -1286,6 +1290,7 @@ enum SettingsIndex {
         case "launcher.key", "launcher.inSearch": return prefs.launcher
         case "pages.capture.copyOnly": return prefs.capturesPages
         case "icloud.erase": return ICloudSync.shared.on
+        case "switcher.spaces": return prefs.usesSpaces
         default: return true
         }
     }
@@ -1338,6 +1343,7 @@ enum SettingsIndex {
         case "bookmarks.side": return "Only with the bookmarks bar shown and the tabs down a side"
         case "pins.folderPeek": return "Only with the tabs down a side or tab groups on"
         case "pins.slash": return "Only with Pinned rows on"
+        case "switcher.spaces": return "Only with Spaces on"
         default: return "Only with the tabs down a side"
         }
     }
