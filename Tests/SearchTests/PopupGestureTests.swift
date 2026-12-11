@@ -64,6 +64,19 @@ final class PopupGestureTests: XCTestCase {
         XCTAssertFalse(permission.takeHandOff(origin: "https://ads.example:443", now: 30.5))
     }
 
+    func testFullScreenAsksForAClickInTheLastSecondWithoutUsingItUp() {
+        var permission = PopupGesture()
+        XCTAssertFalse(permission.recent(within: 1, now: 10))
+        permission.record(origin: "https://example.com:443", kind: "click", now: 10)
+        XCTAssertTrue(permission.recent(within: 1, now: 10.9))
+        XCTAssertTrue(permission.take(origin: "https://example.com:443", now: 10.9))
+        XCTAssertTrue(permission.recent(within: 1, now: 10.95))
+        XCTAssertFalse(permission.recent(within: 1, now: 11.1))
+        permission.record(origin: "https://example.com:443", kind: "input", now: 20)
+        permission.clear()
+        XCTAssertFalse(permission.recent(within: 1, now: 20.1))
+    }
+
     func testAsyncRequestCanOpenOnceWithinActivationWindow() {
         var permission = PopupGesture()
         XCTAssertFalse(permission.take(origin: "https://example.com:443", now: 10))

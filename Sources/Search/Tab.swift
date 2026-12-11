@@ -31,7 +31,7 @@ enum Web {
         for name in [ScrollRelay.name, VeilRelay.name, FormRelay.name, ImageRelay.name, MediaKeys.name,
                      StoreRelay.name, PasskeyRelay.name, MiddleRelay.name, IconRelay.name, PopupGestureRelay.name, DuskRelay.name,
                      TranslateRelay.name, PageDrafts.name, MeetPiPRelay.name, SelectionRelay.name, YouTubeAmbient.name,
-                     CardRelay.name, GrabRelay.name] {
+                     CardRelay.name, GrabRelay.name, WindowFullscreen.name] {
             controller.removeScriptMessageHandler(forName: name, contentWorld: world)
             controller.removeScriptMessageHandler(forName: name, contentWorld: .page)
         }
@@ -120,9 +120,11 @@ enum Web {
         // page comes back.
         config.applicationNameForUserAgent = Web.userAgentName
         config.allowsAirPlayForMediaPlayback = true
-        // Off by default on macOS, which is why a full-screen button on a video
-        // did nothing at all: the page asks, and WebKit refuses without a word.
-        config.preferences.isElementFullscreenEnabled = true
+        // A page that asks for the screen is WebKit's to answer, in a window
+        // of its own. With Full screen takes the window on, Search answers
+        // instead and takes this window there, the page still in it
+        // (WindowFullscreen).
+        config.preferences.isElementFullscreenEnabled = !Store.settings.bool(forKey: Preferences.zoomsKey)
         // WebKit's synchronous popup check rejects async POST sign-ins.
         // The UI delegate instead consumes a recent trusted interaction
         // recorded in Search's isolated world (see PopupGesture.swift).
@@ -519,6 +521,7 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
         // ones don't get them.
         let session = KeptSession.committed(self), place = KeptPlace.committed(self)
         if session || place { arm(hiding: veils) }
+        windowFullscreen.pageLeft()
         // What the old page was refused went with it.
         if !blockedPopups.isEmpty { blockedPopups = [] }
         // A translated page is gone; its frames with it.
@@ -1041,6 +1044,11 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
     private let veils_ = VeilRelay()
     private let forms = FormRelay()
     private let cardRelay = CardRelay()
+    private let windowFullscreen = WindowFullscreen()
+    /// Search answers this page's Fullscreen API, WebKit's own being off for
+    /// it (Web.configuration): decided when the tab was made, so the script,
+    /// its handler and WebKit's switch always agree.
+    var answersFullScreen: Bool { !configuration.preferences.isElementFullscreenEnabled }
     private let images = ImageRelay()
     private let selections = SelectionRelay()
     private let media = MediaKeys()
@@ -1671,6 +1679,10 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
         controller.add(cardRelay, contentWorld: Web.world, name: CardRelay.name)
         controller.add(PageDrafts.shared, contentWorld: Web.world, name: PageDrafts.name)
         controller.add(YouTubeAmbient.shared, contentWorld: Web.world, name: YouTubeAmbient.name)
+        if answersFullScreen {
+            windowFullscreen.tab = self
+            controller.add(windowFullscreen, contentWorld: .page, name: WindowFullscreen.name)
+        }
         controller.addScriptMessageHandler(passkeyRelay, contentWorld: Web.world, name: PasskeyRelay.name)
         hovered.tab = self
         controller.add(hovered, contentWorld: .defaultClient, name: HoveredLink.name)
@@ -1895,6 +1907,9 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
         if FormRelay.cards {
             add(CardRelay.cardsOn, .atDocumentStart, mainFrameOnly: false, in: Web.world)
             add(CardRelay.frameScript, .atDocumentEnd, mainFrameOnly: false, in: Web.world)
+        }
+        if answersFullScreen {
+            add(WindowFullscreen.script, .atDocumentStart, mainFrameOnly: true, in: .page)
         }
         add(IconRelay.script, .atDocumentEnd, mainFrameOnly: true, in: Web.world)
         if AutoScroll.on {
