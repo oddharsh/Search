@@ -67,7 +67,7 @@ struct SettingsPanel: View {
     @State private var worth: [String]?
 
     enum Page: String, CaseIterable, Identifiable {
-        case general, appearance, themes, tabs, browsing, spaces, passwords, privacy, ai, extensions, keyboard, about
+        case general, appearance, themes, tabs, browsing, spaces, passwords, privacy, ai, extensions, keyboard, flags, about
         /// What the last update added or changed (WhatsNew.swift), at the
         /// top of the rail. Last here so the find field's order holds.
         case whatsNew
@@ -85,6 +85,7 @@ struct SettingsPanel: View {
             case .ai: return "AI"
             case .extensions: return "Extensions"
             case .keyboard: return "Keyboard & Mouse"
+            case .flags: return "Flags"
             case .about: return "About"
             case .whatsNew: return "What's New"
             }
@@ -102,6 +103,7 @@ struct SettingsPanel: View {
             case .ai: return "sparkles"
             case .extensions: return "puzzlepiece.extension"
             case .keyboard: return "keyboard"
+            case .flags: return "flag"
             case .about: return "info.circle"
             case .whatsNew: return "sparkle"
             }
@@ -118,10 +120,12 @@ struct SettingsPanel: View {
             }
         }
         /// The rail's three blocks: the browser, your data and tools, About.
+        /// Flags sits over About only in a stack build, which has something
+        /// to list there.
         static var blocks: [[Page]] {
             [[.whatsNew, .general, .appearance, .themes, .tabs, .browsing, .spaces],
              [.passwords, .privacy] + (AI.shipped ? [.ai] : []) + [.extensions, .keyboard],
-             [.about]]
+             (Stack.features.isEmpty ? [] : [.flags]) + [.about]]
         }
     }
 
@@ -505,6 +509,8 @@ struct SettingsPanel: View {
             if AI.shipped { AISettings(browser: browser, prefs: prefs) }
         case .whatsNew:
             whatsNew
+        case .flags:
+            FlagsPage(prefs: prefs) { self.page = $0 }
         default:
             groups(of: page)
         }
