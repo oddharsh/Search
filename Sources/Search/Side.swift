@@ -3108,6 +3108,9 @@ private struct SideRow: View, Equatable {
                             // A pinned row away from its page: the icon takes
                             // it back (PinIconHome).
                             .modifier(PinIconHome(browser: browser, tab: tab, enabled: interactive))
+                            // The tab you're on, with clicks renaming it: its icon
+                            // edits the address instead (AddressClick).
+                            .modifier(AddressClick(armed: live && interactive && browser.clickRenamesTab && !PinIconHome.wandered(tab)) { browser.beginTabEdit(tab, card: true) })
                         // Away from its page, with Settings › Spaces & Pins › A
                         // slash on a pinned row away from its page: a slash
                         // between the icon, which is the way back, and where
