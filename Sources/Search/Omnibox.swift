@@ -118,9 +118,12 @@ struct Omnibox: View {
                         .ignoresSafeArea(.all, edges: fitted ? [] : .all)
                     // The page is still there, just out of the way.
                     // Or out of sight, for whoever asked (Settings › Hide
-                    // the page behind the field).
+                    // the page behind the field). Or left as it is, as in
+                    // Arc (Prefs.unwashedField), the cover clear and still
+                    // taking the click that puts it away.
                     Metrics.cardOutline(corner, squareTop: squareTop)
-                        .fill(Palette.ground.opacity(browser.prefs.fieldHidesPage ? 1 : 0.74))
+                        .fill(browser.prefs.unwashedField ? Color.clear
+                              : Palette.ground.opacity(browser.prefs.fieldHidesPage ? 1 : 0.74))
                         // The whole pane still puts the field away: the
                         // page's view, cut round only to the eye, would take
                         // a click in its corners.
