@@ -95,6 +95,10 @@ in [ROADMAP.md](ROADMAP.md).
 - After you pause a video and go to another app, Search keeps the Play key for ten seconds from the switch, so a quick look elsewhere no longer hands it to Apple Music. `swift test --filter MediaKeysKeeperTests` Thanks [@ayitee](https://github.com/ayitee) ([#2732](https://github.com/driceroland/Search/pull/2732), fixes [#2730](https://github.com/driceroland/Search/issues/2730))
 - Sync with iCloud: spaces, pins or settings iCloud refused once (a full iCloud, for one) never went up again until they next changed, and the line in Settings about it left as soon as your open tabs went through, so another Mac could show one space while this one had several. Whatever iCloud hasn't confirmed is now offered again by itself, at launch, then after 15 minutes and less and less often, and the line stays until it is in. `swift test --filter ICloudSyncTests` (reported by email)
 
+- Reading mode keeps a list's numbers and bullets on sites whose styles take them off, as Tailwind's reset does for every list on the page.
+- New small windows open a step down and to the right of the newest one on screen instead of exactly on top of it. Five links from Mail were five windows that looked like one, the others hidden under it. Thanks [@oddharsh](https://github.com/oddharsh) ([#493](https://github.com/driceroland/Search/pull/493))
+- Dragging a tab or a pin in the column moves it under the hand again. In 1.0.6, since a tab opens as the button goes down ([#625](https://github.com/driceroland/Search/pull/625)), it only jumped into place on letting go, and a pin held still a moment before letting go wasn't moved at all
+
 ### Held back
 
 Not in this version, kept on main for a later one:
