@@ -1018,52 +1018,26 @@ enum LittleGlass {
         return false
     }
 
-    /// The line's band, copied from Maps' toolbar on macOS 27: the page
-    /// under the line blurred and its colors lifted, cut off on a hard
-    /// edge with a light hairline. AppKit draws that edge only over an
-    /// NSScrollView, never a WKWebView (tried 11 Dec 2026), so the band is
-    /// Core Image filters on what lies behind it. Tuned against Maps on a
-    /// dark map: Maps' band 58.4 luminance, sd 6.5; this one 55.8, sd 9.
+    /// The line's band, after Maps' toolbar on macOS 27: the page under the
+    /// line blurred, its colors showing through, cut off on a hard edge with
+    /// a light hairline. AppKit draws that edge only over an NSScrollView,
+    /// never a WKWebView (tried 11 Dec 2026), so the band is a material. Core
+    /// Image `backgroundFilters` drew it until macOS 27.4 beta (26D5036g),
+    /// where they do nothing: the page showed through sharp (26 Dec 2026).
+    /// Over dark text: Maps' band 58.4 luminance, this one 60.
     /// The ground itself when off.
     struct Band: ViewModifier {
         let on: Bool
         func body(content: Content) -> some View {
             if on {
                 content
-                    .background(Blur())
+                    .background(.ultraThinMaterial)
                     .overlay(alignment: .bottom) {
                         Color.white.opacity(0.12).frame(height: 0.5).allowsHitTesting(false)
                     }
             } else {
                 content.background(Palette.ground)
             }
-        }
-
-        private struct Blur: NSViewRepresentable {
-            func makeNSView(context: Context) -> Backdrop { Backdrop() }
-            func updateNSView(_ view: Backdrop, context: Context) {}
-        }
-
-        final class Backdrop: NSView {
-            init() {
-                super.init(frame: .zero)
-                wantsLayer = true
-                layerUsesCoreImageFilters = true
-                layer?.masksToBounds = true
-                // A layer with nothing in it gets no backdrop to filter.
-                layer?.backgroundColor = NSColor.white.withAlphaComponent(0.001).cgColor
-                let blur = CIFilter(name: "CIGaussianBlur")
-                blur?.setValue(28, forKey: kCIInputRadiusKey)
-                let color = CIFilter(name: "CIColorControls")
-                color?.setValue(2.0, forKey: kCIInputSaturationKey)
-                color?.setValue(0.002, forKey: kCIInputBrightnessKey)
-                backgroundFilters = [blur, color].compactMap { $0 }
-            }
-
-            required init?(coder: NSCoder) { nil }
-
-            // The line's strip under it takes the presses.
-            override func hitTest(_ point: NSPoint) -> NSView? { nil }
         }
     }
 
