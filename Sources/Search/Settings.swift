@@ -1086,6 +1086,7 @@ struct SettingsPanel: View {
         case "sidebar.floating": Switch(on: $prefs.floatingColumn)
         case "window.lightsFullScreen": Switch(on: $prefs.lightsInFullScreen)
         case "window.menuBarOver": Switch(on: $prefs.menuBarOverPage)
+        case "window.bypage": Switch(on: $prefs.pageMovesWindow)
         case "window.squareFolded": Switch(on: $prefs.squareFolded)
         case "address.shown": Switch(on: $prefs.addressLine)
         case "address.siteOnly": Switch(on: $prefs.siteOnlyAddress)
