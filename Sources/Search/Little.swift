@@ -695,6 +695,7 @@ struct LittleView: View {
             ZStack {
                 // Out from under the line until the page is scrolled.
                 WebStage(page: tab.built ?? tab.web, top: underLine ? 34 : 0)
+                if underLine { UnderLine(edge: tab.edge, color: tab.pageColor) }
                 if let cards { CardsOverPage(browser: cards, tab: tab.id) }
                 // A page that never came says so, with Try again, as in a tab.
                 if let failure = tab.failure {
@@ -704,12 +705,7 @@ struct LittleView: View {
                 Swiping(pulling: tab.pulling)
             }
             .animation(Motion.quick, value: tab.failure)
-            // WebKit leaves the strip it holds the page out of clear, so the
-            // band would blur the window's ground there until the page is
-            // scrolled: the page's own colour instead, as Safari stretches
-            // a page's top up under its toolbar (underPageBackgroundColor
-            // paints only an overscroll, tried 11 Dec 2026).
-            .background(underLine ? tab.pageColor.map(Color.init(nsColor:)) ?? Palette.ground : Palette.ground)
+            .background(Palette.ground)
             .padding(.top, underLine ? 0 : 34)
             HStack(spacing: 0) {
                 HStack(spacing: 10) {
@@ -752,6 +748,8 @@ struct LittleView: View {
         .overlay(alignment: .bottom) { if let note { LittleToast(note: note) } }
         .overlay { if let spaces, let keepIn { LittleSpacesMenu(spaces: spaces, home: home(), pick: keepIn) } }
         .ignoresSafeArea()
+        .onAppear { tab.watchTop(underLine) }
+        .onDisappear { tab.watchTop(false) }
     }
 
     /// The page on screen — not one still on its way, which a page can
@@ -796,6 +794,25 @@ private struct LittleTitleStrip: View {
         var body: some View {
             if !spaces.open { DragStrip() }
         }
+    }
+}
+
+/// The part of the strip under the line that the page hasn't reached yet,
+/// in the page's own colour, so the line's glass is tinted by the page from
+/// its top. WebKit paints that part of the strip itself, in its own grey,
+/// over anything behind the page: a colour behind it never showed, nor did
+/// underPageBackgroundColor, which paints only an overscroll (both measured
+/// 11 Dec 2026). Scrolled by y, the page's top sits 34 - y below the window's.
+private struct UnderLine: View {
+    @ObservedObject var edge: TopEdge
+    let color: NSColor?
+
+    var body: some View {
+        Rectangle()
+            .fill(color.map(Color.init(nsColor:)) ?? Palette.ground)
+            .frame(height: max(0, 34 - edge.y))
+            .frame(maxHeight: .infinity, alignment: .top)
+            .allowsHitTesting(false)
     }
 }
 

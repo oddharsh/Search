@@ -330,6 +330,14 @@ final class Reading: ObservableObject {
     @Published var value: Double = 0
 }
 
+/// How far the page is scrolled while it is near its top, in CSS pixels,
+/// for the link window's line alone (see LittleView), and kept off `Tab`
+/// for the reason Reading is. Reported only while a link window asks.
+@MainActor
+final class TopEdge: ObservableObject {
+    @Published var y: Double = 0
+}
+
 /// Kept off `Tab`, so a load redraws only the views that show it.
 @MainActor
 final class Navigation: ObservableObject {
@@ -609,6 +617,17 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
     /// with it. Kept apart from the rest of the tab (see Reading): it changes
     /// all the way down a page, and only the fill has any use for it.
     let meter = Reading()
+    /// How far the page has scrolled near its top, while a link window
+    /// watches it (watchTop).
+    let edge = TopEdge()
+    /// A link window wants the page's scroll near its top (edge).
+    private(set) var watchingTop = false
+    func watchTop(_ on: Bool) {
+        guard on != watchingTop else { return }
+        watchingTop = on
+        if !on { edge.y = 0 }
+        web.evaluateInSearch(ScrollRelay.setTop(on))
+    }
     /// How long the page is, in screens of it: one for a page that doesn't
     /// scroll. Read with the meter, from the same report; nothing is drawn
     /// from it as it changes (see TabSwitcher's moons). None before the page
@@ -5275,6 +5294,12 @@ final class ScrollRelay: NSObject, WKScriptMessageHandler {
             MainActor.assumeIsolated { tab?.built?.answer(free: side == "free") }
             return
         }
+        if let top = body["top"] as? Double {
+            MainActor.assumeIsolated {
+                if let edge = tab?.edge, edge.y != top { edge.y = top }
+            }
+            return
+        }
         MainActor.assumeIsolated {
             _ = ScrollRelay.readingChanges
             let reading = Shared.prefs.showsReading
@@ -5289,11 +5314,19 @@ final class ScrollRelay: NSObject, WKScriptMessageHandler {
             if body["ready"] as? Bool == true, reading {
                 message.webView?.evaluateInSearch(ScrollRelay.setReading(true))
             }
+            // Each new document starts without the top listener.
+            if body["ready"] as? Bool == true, tab?.watchingTop == true {
+                message.webView?.evaluateInSearch(ScrollRelay.setTop(true))
+            }
         }
     }
 
     private static func setReading(_ on: Bool) -> String {
         "window.__officeScrollReading?.(\(on));"
+    }
+
+    static func setTop(_ on: Bool) -> String {
+        "window.__officeScrollTop?.(\(on));"
     }
 
     /// Page height is useful to the switcher even with the reading fill off.
@@ -5345,6 +5378,24 @@ final class ScrollRelay: NSObject, WKScriptMessageHandler {
         }
       }
       window.__officeScrollReading = setReading;
+      // Near the top only, once a frame: the link window's line follows the
+      // page's first 34 points as they slide under it (LittleView), where
+      // ten a second would step. Past 64 it says so once and goes quiet.
+      var topOn = false, topFrame = null, topLast = -1;
+      function tellTop() {
+        topFrame = null;
+        var y = Math.min(64, Math.max(0, window.scrollY || 0));
+        if (y === topLast) return;
+        topLast = y;
+        relay.postMessage({ top: y });
+      }
+      function onTopScroll() { if (topFrame === null) topFrame = requestAnimationFrame(tellTop); }
+      window.__officeScrollTop = function (on) {
+        if (on === topOn) return;
+        topOn = on;
+        if (on) { window.addEventListener('scroll', onTopScroll, { passive: true }); topLast = -1; tellTop(); }
+        else { window.removeEventListener('scroll', onTopScroll); if (topFrame !== null) cancelAnimationFrame(topFrame); topFrame = null; }
+      };
       window.addEventListener('resize', function () { measure(false); }, { passive: true });
       // Lazy content can grow the page without a resize of the window.
       var sizes = new ResizeObserver(function () { measure(false); });
