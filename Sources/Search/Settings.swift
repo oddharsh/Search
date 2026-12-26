@@ -1388,6 +1388,7 @@ struct SettingsPanel: View {
         case "spaces": Switch(on: $prefs.usesSpaces)
         case "signins.manage": Pill("Choose…") { query = ""; page = .signIns }
         case "spaces.commandNumbers": Switch(on: $prefs.spacesOnCommand)
+        case "switcher.spaces": Switch(on: $prefs.switcherSpaceRows)
         case "profiles": Pill("New Profile…") { ProfileMenu.askNew() }
         case "profiles.extensions": Switch(on: $prefs.profileExtensions)
         case "profiles.oneWindow": Switch(on: $prefs.profilesInOneWindow)

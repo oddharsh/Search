@@ -956,6 +956,10 @@ enum SettingsIndex {
               more: "⌘, ⇧⌘J, History, Archived Tabs and the bookmarks list come up there too while the spaces are out, rather than in a tab behind them. Spaces brings the panels back.",
               keys: [Preferences.spreadPagesKey],
               words: ["spaces", "side by side", "tray", "bookmarks", "downloads", "settings", "history", "archive", "panel", "spread"], advanced: true, within: "spaces.extras"),
+        .init(id: "switcher.spaces", group: "spaces", icon: "rectangle.stack",
+              title: "Every space in the tab switcher", detail: "A row for each space in ⌃Tab, its latest tabs under its name",
+              more: "⌃↑ and ⌃↓ move between the rows.",
+              keys: ["switcher.spaces"], words: ["ctrl tab", "switcher", "rows"], parent: "spaces"),
         .init(id: "profiles", group: "spaces", icon: "person.2",
               title: "Profiles", detail: "Spaces with their own sign-ins, history and bookmarks",
               more: "In windows of their own, unless Profiles in one window is on. Passwords and settings are shared. Separating extensions takes effect after you restart Search. Existing extensions stay in the first profile. The arrows beside each profile change their order, which the numbered shortcuts follow.",
@@ -1561,6 +1565,7 @@ enum SettingsIndex {
         case InWindowFullScreen.key: return InWindowFullScreen.available
         case "fullscreen.keepsWindow":
             return !prefs.fullScreenInWindow || !InWindowFullScreen.available
+        case "switcher.spaces": return prefs.usesSpaces
         default: return true
         }
     }
@@ -1645,6 +1650,7 @@ enum SettingsIndex {
         case "pins.folderPeek": return "Only with the tabs down a side or tab groups on"
         case "pins.slash", "pins.listedTiles", "pins.folderKeepsOpen": return "Only with Pinned rows on"
         case "fullscreen.keepsWindow": return "Only when Full screen in this window is off"
+        case "switcher.spaces": return "Only with Spaces on"
         default: return "Only with the tabs down a side"
         }
     }
