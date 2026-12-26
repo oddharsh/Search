@@ -375,6 +375,10 @@ private struct SplitTabHalf: View {
                     Mark(icon: prefs.glyph == .icons ? tab.icon : nil, letter: tab.monogram, size: stacked ? 15 : 13, dim: tab.looksAsleep)
                         .modifier(SleepMoon(visible: interactive && tab.showsSleepMoon, size: stacked ? 11 : 10))
                         .frame(width: stacked ? 15 : 13, height: stacked ? 15 : 13)
+                        // Down to its mark, the half has only the mark to
+                        // click, and a click on it names the page as the
+                        // rest of a half does.
+                        .modifier(AddressClick(armed: focused && interactive && !narrow && browser.clickRenamesTab) { browser.beginTabEdit(tab, card: true) })
                 }
                 if tab.shy {
                     Image(systemName: "eye.slash")
