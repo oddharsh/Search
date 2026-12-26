@@ -88,9 +88,11 @@ struct PopupGesture {
 
     /// Whether the page had a real click or key within the activation
     /// window, without spending it: pointer lock asks for one (see
-    /// PointerLock) but opens nothing.
-    func recent(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
-        recorded && now >= time && now - time <= 5
+    /// PointerLock) but opens nothing. A page asking for the screen
+    /// (WindowFullscreen) needs one within 1 second, as
+    /// WebKit's own full screen does.
+    func recent(within seconds: TimeInterval = 5, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+        recorded && now >= time && now - time <= seconds
     }
 
     /// A link for another app (ms-excel:, zoommtg:…) asked for by a frame of
