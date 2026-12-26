@@ -6634,11 +6634,7 @@ final class Browser: NSObject, ObservableObject {
         // Spotlight's does. What was typed waits for the next ⌘T (see
         // dismiss()). It used to stay up with what was typed cleared.
         if launching { putAway(); return }
-        guard prefs.floatingNewTab, let tab = active, !tab.isBlank, !peekInFront else {
-            newTab()
-            return
-        }
-        if #available(macOS 15.4, *), Extensions.of(profileID).newTabPage != nil || (!tab.shy && Extensions.of(profileID).newTabUnaskedAsker != nil) {
+        guard floats, let tab = active else {
             newTab()
             return
         }
@@ -6746,6 +6742,16 @@ final class Browser: NSObject, ObservableObject {
         guard active?.isBlank == false else { return }
         editing = false
         typed = ""
+    }
+
+    /// Whether ⌘T would raise the floating field rather than open a tab (see
+    /// launch).
+    private var floats: Bool {
+        guard prefs.floatingNewTab, let tab = active, !tab.isBlank, !peekInFront else { return false }
+        if #available(macOS 15.4, *), Extensions.of(profileID).newTabPage != nil || (!tab.shy && Extensions.of(profileID).newTabUnaskedAsker != nil) {
+            return false
+        }
+        return true
     }
 
     @discardableResult
@@ -11773,6 +11779,12 @@ final class Browser: NSObject, ObservableObject {
         if prefs.toolbar { return true }
         if folded { return false }
         return !prefs.iconColumn
+    }
+
+    /// ⌘L. With Prefs.commandLLaunches on, ⌘T's field wherever ⌘T would float
+    /// it (see floats), as in Arc; anywhere else, the field for this tab.
+    func openAddress() {
+        prefs.commandLLaunches && floats ? launch() : edit()
     }
 
     /// ⌘L selects the current address. With the bar on screen it gets
